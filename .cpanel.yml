@@ -1,13 +1,13 @@
 ---
 # cPanel Git Version Control → "Deploy HEAD Commit" copies the site into the kretiv.co document root.
-# preview/ holds the noindex homepage options for internal review.
+# media/ holds the homepage film frames and the real event footage.
 # Only site files are copied; ssdu/, .htaccess, .well-known etc. in that folder are left alone.
 deployment:
   tasks:
     - export DEPLOYPATH=/home/kretivco/kretiv.co/
     - /bin/cp -f *.html robots.txt sitemap.xml $DEPLOYPATH
-    - /bin/cp -Rf css js assets kretivprint kretivtech kretivbrand kretivevent about privacy terms preview $DEPLOYPATH
+    - /bin/cp -Rf css js assets kretivprint kretivtech kretivbrand kretivevent about privacy terms media $DEPLOYPATH
     # LiteSpeed returns 404 if folders are 0700 (seen on jobs.kretiv.co), so set permissions explicitly
-    - /bin/find ${DEPLOYPATH}css ${DEPLOYPATH}js ${DEPLOYPATH}assets ${DEPLOYPATH}kretivprint ${DEPLOYPATH}kretivtech ${DEPLOYPATH}kretivbrand ${DEPLOYPATH}kretivevent ${DEPLOYPATH}about ${DEPLOYPATH}privacy ${DEPLOYPATH}terms ${DEPLOYPATH}preview -type d -exec /bin/chmod 755 {} +
-    - /bin/find ${DEPLOYPATH}css ${DEPLOYPATH}js ${DEPLOYPATH}assets ${DEPLOYPATH}kretivprint ${DEPLOYPATH}kretivtech ${DEPLOYPATH}kretivbrand ${DEPLOYPATH}kretivevent ${DEPLOYPATH}about ${DEPLOYPATH}privacy ${DEPLOYPATH}terms ${DEPLOYPATH}preview -type f -exec /bin/chmod 644 {} +
+    - /bin/find ${DEPLOYPATH}css ${DEPLOYPATH}js ${DEPLOYPATH}assets ${DEPLOYPATH}kretivprint ${DEPLOYPATH}kretivtech ${DEPLOYPATH}kretivbrand ${DEPLOYPATH}kretivevent ${DEPLOYPATH}about ${DEPLOYPATH}privacy ${DEPLOYPATH}terms ${DEPLOYPATH}media -type d -exec /bin/chmod 755 {} +
+    - /bin/find ${DEPLOYPATH}css ${DEPLOYPATH}js ${DEPLOYPATH}assets ${DEPLOYPATH}kretivprint ${DEPLOYPATH}kretivtech ${DEPLOYPATH}kretivbrand ${DEPLOYPATH}kretivevent ${DEPLOYPATH}about ${DEPLOYPATH}privacy ${DEPLOYPATH}terms ${DEPLOYPATH}media -type f -exec /bin/chmod 644 {} +
     - /bin/chmod 644 ${DEPLOYPATH}*.html ${DEPLOYPATH}robots.txt ${DEPLOYPATH}sitemap.xml
