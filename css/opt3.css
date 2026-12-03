@@ -398,7 +398,9 @@ html:not(.js) .tile canvas, html.calm .tile canvas { display: none; }
 .walk__next.is-on { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; }
 .walk__next:hover { border-color: var(--gold); }
 .walk__bar { position: absolute; z-index: 2; inset: auto 0 0; height: 2px; background: rgba(247, 243, 238, .08); }
-.walk__bar i { display: block; height: 100%; background: var(--gold); transform-origin: left; transform: scaleX(var(--p, 0)); }
+/* the faint part shows how much of the film has arrived, the gold part where the visitor is */
+.walk__bar::before { content: ""; position: absolute; inset: 0; background: rgba(247, 243, 238, .2); transform-origin: left; transform: scaleX(var(--b, 0)); transition: transform .3s linear; }
+.walk__bar i { position: relative; display: block; height: 100%; background: var(--gold); transform-origin: left; transform: scaleX(var(--p, 0)); }
 .walk__anchor { position: absolute; left: 0; top: 0; width: 1px; height: 1px; }
 @media (min-aspect-ratio: 1001/1000) {
   .beat--side .beat__text { left: auto; right: var(--gut); width: min(34vw, 470px); padding: 0; text-align: left; }
