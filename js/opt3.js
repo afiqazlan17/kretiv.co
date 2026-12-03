@@ -219,8 +219,9 @@ document.querySelectorAll('.film').forEach(f => {
 });
 
 // The walk (homepage): one camera move through the building, from the door to the stage, driven by scroll.
-// Frames and timings come from media/walk/walk.json. Between two frames the picture is blended along the
-// camera's own zoom, so the move stays smooth with few frames; at rest it settles on a whole frame.
+// Frames and timings come from media/walk/walk.json. Between two frames the picture is not cross-faded (that shows
+// a double image): each neighbour is pushed along the measured motion (media/walk/flow-*.bin) to the same in-between
+// position, so the two line up. At rest it settles on a whole frame.
 if (walk && calm) {
   // No motion: the rooms are a plain list, so the room links point at them
   walk.querySelectorAll('.beat').forEach(b => { const a = document.getElementById(b.dataset.beat); if (a) b.prepend(a); });
@@ -233,7 +234,7 @@ if (walk && !calm) {
     const dir = walk.dataset.base + (smallSet ? '/s/' : '/l/');
     const zoom = smallSet ? d.zs : d.z;
     const count = Math.floor((d.n - 1) / step) + 1;
-    const canvas = walk.querySelector('canvas'), ctx = canvas.getContext('2d', { alpha: false });
+    let canvas = walk.querySelector('canvas');
     const w = canvas.width = smallSet ? d.small.w : d.w, h = canvas.height = smallSet ? d.small.h : d.h;
     const imgs = new Array(count), ok = new Uint8Array(count), asked = new Uint8Array(count), retried = new Uint8Array(count);
     const hero = walk.querySelector('.walk__hero'), next = walk.querySelector('.walk__next'), bar = walk.querySelector('.walk__bar');
@@ -246,7 +247,7 @@ if (walk && !calm) {
     // there before the visitor arrives. A few requests at a time, one retry for a frame that fails.
     const lean = !!(navigator.connection && navigator.connection.saveData);
     const AHEAD = smallSet ? 70 : 130, BEHIND = 30, MAX = 8, GAP = 14;
-    let cur = 0, inflight = 0, started = false, dirty = true, raf = 0, lastScroll = 0, live = false, lastAsk = 0, waiting = 0, loaded = 0, lastT = 0, heading = 1;
+    let cur = 0, inflight = 0, started = false, dirty = true, raf = 0, lastScroll = 0, live = false, lastAsk = 0, waiting = 0, loaded = 0, lastT = 0, heading = 1, drawn = 0;
     function pick() {
       if (!asked[0]) return 0;
       const c = Math.min(count - 1, Math.round(cur));
@@ -300,34 +301,148 @@ if (walk && !calm) {
     }
     const pic = i => state[i] === 2 ? bm[i] : (state[i] === 3 || !canBitmap) && ok[i] ? imgs[i] : null;
 
-    function place(img, s, tx, ty, alpha) {
-      ctx.globalAlpha = alpha;
-      ctx.setTransform(s, 0, 0, s, w / 2 * (1 - s) + tx, h / 2 * (1 - s) + ty);
-      ctx.drawImage(img, 0, 0, w, h);
+    // The motion between neighbouring frames: one small grid of vectors per pair
+    const fm = d.flow && d.flow[smallSet ? 's' : 'l'];
+    let flow = null;
+    if (fm) fetch(walk.dataset.base + '/flow-' + (smallSet ? 's' : 'l') + '.bin' + ver).then(r => r.ok ? r.arrayBuffer() : Promise.reject())
+      .then(b => { if (b.byteLength === (count - 1) * fm.w * fm.h * 2) { flow = new Int8Array(b); dirty = true; kick(); } }).catch(() => {});
+    const gw = fm ? fm.w : 2, gh = fm ? fm.h : 2, cells = gw * gh;
+    const fu = new Float32Array(cells), fv = new Float32Array(cells), px = new Float32Array(cells), py = new Float32Array(cells);
+    let fa = -1, fb = -1;
+    // Motion from frame a to frame b (b > a) on the grid, in picture widths and heights: neighbours' steps chained
+    function motion(a, b) {
+      if (a === fa && b === fb) return;
+      fa = a; fb = b;
+      for (let i = 0; i < cells; i++) { px[i] = i % gw; py[i] = (i / gw) | 0; }
+      for (let k = a; k < b; k++) {
+        const sc = fm.s[k] / 1e6 / 127, o = k * cells * 2;
+        for (let i = 0; i < cells; i++) {
+          // this step's vector where the point has got to (bilinear between the four nearest cells)
+          const x = Math.min(gw - 1, Math.max(0, px[i])), y = Math.min(gh - 1, Math.max(0, py[i]));
+          const x0 = Math.min(gw - 2, x | 0), y0 = Math.min(gh - 2, y | 0), tx = x - x0, ty = y - y0;
+          const i00 = o + (y0 * gw + x0) * 2, i10 = i00 + 2, i01 = i00 + gw * 2, i11 = i01 + 2;
+          const u = (flow[i00] * (1 - tx) + flow[i10] * tx) * (1 - ty) + (flow[i01] * (1 - tx) + flow[i11] * tx) * ty;
+          const v = (flow[i00 + 1] * (1 - tx) + flow[i10 + 1] * tx) * (1 - ty) + (flow[i01 + 1] * (1 - tx) + flow[i11 + 1] * tx) * ty;
+          px[i] += u * sc * gw; py[i] += v * sc * gh;
+        }
+      }
+      for (let i = 0; i < cells; i++) { fu[i] = (px[i] - i % gw) / gw; fv[i] = (py[i] - ((i / gw) | 0)) / gh; }
     }
-    function draw(f, fast) {
-      let lo = Math.min(count - 1, Math.floor(f)), hi = Math.min(count - 1, Math.ceil(f));
+
+    // Drawing with WebGL: both neighbours are sampled through the motion grid; plain 2D canvas where WebGL is missing
+    let gl = null, ctx = null, uT, uM, fbuf, fdata, nidx = 0, sent = '', tick = 0, touched = false;
+    const tex = new Map();
+    function glStart() {
+      const g = canvas.getContext('webgl', { alpha: false, antialias: false, depth: false, stencil: false });
+      if (!g) return false;
+      touched = true;                                   // this canvas now belongs to WebGL: a 2D fallback needs a fresh one
+      const hp = g.getShaderPrecisionFormat(g.FRAGMENT_SHADER, g.HIGH_FLOAT).precision > 0 ? 'highp' : 'mediump';
+      const sh = (type, src) => { const o = g.createShader(type); g.shaderSource(o, src); g.compileShader(o); return g.getShaderParameter(o, g.COMPILE_STATUS) ? o : null; };
+      const vs = sh(g.VERTEX_SHADER, 'attribute vec2 p;attribute vec2 f;uniform float t;varying vec2 a;varying vec2 b;' +
+        'void main(){a=p-t*f;b=p+(1.0-t)*f;gl_Position=vec4(p.x*2.0-1.0,1.0-p.y*2.0,0.0,1.0);}');
+      const fs = sh(g.FRAGMENT_SHADER, 'precision ' + hp + ' float;uniform sampler2D A;uniform sampler2D B;uniform float m;varying vec2 a;varying vec2 b;' +
+        'float e(vec2 c){vec2 q=min(c,1.0-c);return clamp(min(q.x,q.y)*80.0,0.0,1.0);}' +   // 0 where a sample would fall off the picture
+        'void main(){float k=m*e(b);k=mix(1.0,k,e(a));gl_FragColor=mix(texture2D(A,clamp(a,0.0,1.0)),texture2D(B,clamp(b,0.0,1.0)),k);}');
+      const pr = g.createProgram();
+      if (!vs || !fs) return false;
+      g.attachShader(pr, vs); g.attachShader(pr, fs); g.linkProgram(pr);
+      if (!g.getProgramParameter(pr, g.LINK_STATUS)) return false;
+      g.useProgram(pr);
+      // a grid of points at the cell centres, plus one ring on the picture's edge
+      const cx = [0], cy = [0];
+      for (let i = 0; i < gw; i++) cx.push((i + 0.5) / gw); cx.push(1);
+      for (let i = 0; i < gh; i++) cy.push((i + 0.5) / gh); cy.push(1);
+      const W = gw + 2, H = gh + 2, pos = new Float32Array(W * H * 2), idx = new Uint16Array((W - 1) * (H - 1) * 6);
+      for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { pos[(y * W + x) * 2] = cx[x]; pos[(y * W + x) * 2 + 1] = cy[y]; }
+      let n = 0;
+      for (let y = 0; y < H - 1; y++) for (let x = 0; x < W - 1; x++) { const q = y * W + x; idx[n++] = q; idx[n++] = q + 1; idx[n++] = q + W; idx[n++] = q + 1; idx[n++] = q + W + 1; idx[n++] = q + W; }
+      nidx = n;
+      const at = (name, data, usage) => { const bf = g.createBuffer(); g.bindBuffer(g.ARRAY_BUFFER, bf); g.bufferData(g.ARRAY_BUFFER, data, usage); const l = g.getAttribLocation(pr, name); g.enableVertexAttribArray(l); g.vertexAttribPointer(l, 2, g.FLOAT, false, 0, 0); return bf; };
+      at('p', pos, g.STATIC_DRAW);
+      fdata = new Float32Array(W * H * 2);
+      fbuf = at('f', fdata, g.DYNAMIC_DRAW);
+      g.bindBuffer(g.ELEMENT_ARRAY_BUFFER, g.createBuffer()); g.bufferData(g.ELEMENT_ARRAY_BUFFER, idx, g.STATIC_DRAW);
+      g.uniform1i(g.getUniformLocation(pr, 'A'), 0); g.uniform1i(g.getUniformLocation(pr, 'B'), 1);
+      uT = g.getUniformLocation(pr, 't'); uM = g.getUniformLocation(pr, 'm');
+      g.viewport(0, 0, w, h);
+      gl = g;
+      return true;
+    }
+    // If the graphics context is taken away, carry on with a fresh 2D canvas
+    function to2d() {
+      const c = canvas.cloneNode(false);
+      canvas.replaceWith(c); canvas = c; gl = null; tex.clear(); sent = '';
+      ctx = canvas.getContext('2d', { alpha: false }); dirty = true; kick();
+    }
+    if (fm && glStart()) canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); to2d(); });
+    else if (touched) to2d();
+    else ctx = canvas.getContext('2d', { alpha: false });
+
+    function texture(i, unit) {
+      let e = tex.get(i);
+      gl.activeTexture(gl.TEXTURE0 + unit);
+      if (e) { e.used = ++tick; gl.bindTexture(gl.TEXTURE_2D, e.t); return; }
+      let t;
+      if (tex.size >= 8) {                              // reuse the texture that was used longest ago
+        let old = -1, age = Infinity;
+        for (const [k, v] of tex) if (v.used < age) { age = v.used; old = k; }
+        t = tex.get(old).t; tex.delete(old);
+      } else t = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, pic(i) || imgs[i]);
+      tex.set(i, { t, used: ++tick });
+    }
+    // Frame a pushed t of the way to frame b and frame b pulled back the rest, mixed by m (0 = only a)
+    function paint(a, b, t, m, moving) {
+      if (gl) {
+        texture(a, 0); texture(b, 1);
+        const key = moving ? a + ':' + b : '';
+        if (key !== sent) {
+          sent = key;
+          if (moving) {
+            motion(a, b);
+            const W = gw + 2, H = gh + 2;
+            for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+              const c = Math.min(gh - 1, Math.max(0, y - 1)) * gw + Math.min(gw - 1, Math.max(0, x - 1)), o = (y * W + x) * 2;
+              fdata[o] = fu[c]; fdata[o + 1] = fv[c];
+            }
+          } else fdata.fill(0);
+          gl.bindBuffer(gl.ARRAY_BUFFER, fbuf); gl.bufferSubData(gl.ARRAY_BUFFER, 0, fdata);
+        }
+        gl.uniform1f(uT, t); gl.uniform1f(uM, m);
+        gl.drawElements(gl.TRIANGLES, nidx, gl.UNSIGNED_SHORT, 0);
+        return;
+      }
+      // 2D canvas: one picture, carried along the camera's zoom to the in-between position (no cross-fade)
+      const one = (img, s, tx, ty) => { ctx.setTransform(s, 0, 0, s, w / 2 * (1 - s) + tx, h / 2 * (1 - s) + ty); ctx.drawImage(img, 0, 0, w, h); };
+      const A = pic(a) || imgs[a], B = pic(b) || imgs[b];
+      if (!moving) { one(m < 0.5 ? A : B, 1, 0, 0); return; }
+      let S = 1, X = 0, Y = 0;
+      for (let k = a; k < b; k++) { const z = zoom[k], s = z[0] / 1e4; S *= s; X = X * s + z[1] / 1e5 * w; Y = Y * s + z[2] / 1e5 * h; }
+      const sa = Math.pow(S, t), sb = sa / S;
+      const da = () => one(A, sa, t * X, t * Y), db = () => one(B, sb, t * X - X * sb, t * Y - Y * sb);
+      if (t < 0.5) { if (sa < 1) db(); da(); } else { if (sb < 1) da(); db(); }
+    }
+    function draw(f, quick) {
+      let lo = Math.min(count - 1, Math.floor(f)), hi = Math.min(count - 1, lo + 1);
       while (lo > 0 && !pic(lo)) lo--;
       while (hi < count - 1 && !pic(hi)) hi++;
-      let a = pic(lo), b = pic(hi);
+      const a = pic(lo), b = pic(hi);
       if (!a && !b) {
         // nothing decoded here yet (a jump, or the first moment): show the nearest frame that has arrived
         let j = Math.round(f), k = 0;
         while (k < count && !(ok[j - k] || ok[j + k])) k++;
         j = ok[j - k] ? j - k : j + k;
-        if (ok[j]) { place(imgs[j], 1, 0, 0, 1); if (!live) { live = true; walk.classList.add('is-live'); } }
-        return;
-      }
-      if (!a) { a = b; lo = hi; } else if (!b) { b = a; hi = lo; }
-      const t = hi === lo ? 0 : (f - lo) / (hi - lo);
-      if (fast || t < 0.002 || t > 0.998 || hi - lo > 40) place(t > 0.5 ? b : a, 1, 0, 0, 1);
-      else {
-        // zoom and shift that carry frame lo onto frame hi
-        let S = 1, X = 0, Y = 0;
-        for (let k = lo; k < hi; k++) { const z = zoom[k], s = z[0] / 1e4; S *= s; X = X * s + z[1] / 1e5 * w; Y = Y * s + z[2] / 1e5 * h; }
-        const sa = Math.pow(S, t), sb = sa / S;
-        if (S >= 1) { place(a, sa, t * X, t * Y, 1); place(b, sb, t * X - X * sb, t * Y - Y * sb, t); }
-        else { place(b, sb, t * X - X * sb, t * Y - Y * sb, 1); place(a, sa, t * X, t * Y, 1 - t); }
+        if (!ok[j]) return;
+        paint(j, j, 0, 0, false);
+      } else {
+        if (!a) lo = hi; else if (!b) hi = lo;
+        const t = hi === lo ? 0 : Math.min(1, Math.max(0, (f - lo) / (hi - lo)));
+        const can = hi > lo && hi - lo <= 16 && (gl ? !!flow : true);
+        if (quick || !can || t < 0.004 || t > 0.996) { const j = t > 0.5 ? hi : lo; paint(j, j, 0, 0, false); }
+        else { const u = Math.min(1, Math.max(0, (t - 0.3) / 0.4)); paint(lo, hi, t, u * u * (3 - 2 * u), true); }
       }
       if (!live) { live = true; walk.classList.add('is-live'); }
     }
@@ -361,8 +476,10 @@ if (walk && !calm) {
         if (Math.abs(tgt - cur) < 0.006) cur = tgt;
         dirty = true;
       }
+      if (typeof window.walkAt === 'number') { cur = Math.min(count - 1, Math.max(0, window.walkAt)); dirty = true; }   // for checking a position by hand
       warm();
-      if (dirty) { dirty = false; draw(cur, Math.abs(gap) > 2.5); ui(cur * step, p); }
+      // moving a whole frame or more per screen refresh: whole frames are smooth enough and cost one picture each
+      if (dirty) { dirty = false; draw(cur, Math.abs(cur - drawn) >= 1); drawn = cur; ui(cur * step, p); }
       pump();
       if (Math.abs(tgt - cur) > 0.003 || !resting || decoding) kick(); else lastT = 0;
     }
@@ -370,7 +487,7 @@ if (walk && !calm) {
     addEventListener('scroll', () => { lastScroll = performance.now(); kick(); }, { passive: true });
     addEventListener('resize', () => { dirty = true; kick(); });
     // Arriving in the middle (a reload, a room link): start where the page is, not at the door
-    { const r = walk.getBoundingClientRect(); cur = Math.min(count - 1, Math.round(Math.min(1, Math.max(0, -r.top / (r.height - innerHeight))) * (d.n - 1) / step)); }
+    { const r = walk.getBoundingClientRect(); cur = drawn = Math.min(count - 1, Math.round(Math.min(1, Math.max(0, -r.top / (r.height - innerHeight))) * (d.n - 1) / step)); }
     kick();
   }).catch(() => root.classList.add('walk-off'));
 }
