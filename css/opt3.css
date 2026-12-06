@@ -470,6 +470,7 @@ html:not(.js) .beat__text, html.calm .beat__text, html.walk-off .beat__text { op
 .foot__grid { display: grid; grid-template-columns: 1.4fr 1fr 1fr 1.2fr; gap: 40px; }
 .foot .brand { color: var(--ink); }
 .foot__mantra { margin: 14px 0 0; }
+.foot__also { margin: 10px 0 0; color: var(--dim); font-size: 14px; }
 .foot__h { margin: 0 0 14px; color: var(--ink); font: 600 15px/1.3 "Inter", sans-serif; }
 .foot ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
 .foot address { font-style: normal; line-height: 1.6; margin-bottom: 14px; }
